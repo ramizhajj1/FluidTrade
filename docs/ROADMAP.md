@@ -48,6 +48,8 @@
 - **Shared message models:** `stream-processor` imports `Envelope`/`Trade` from
   `ingest-prices`, coupling the two services. Extract a shared schema package (or use the
   schema registry) once a third consumer appears.
+- **Trade conditions in bars:** every trade counts toward OHLCV today. Real bar builders
+  exclude some condition codes (e.g. odd lots don't set high/low/last under CTA/UTP rules).
 - **Replication factor 1:** dev only. Prod would use 3 replicas with `min.insync.replicas=2`.
 - **Backpressure:** the producer blocks the event loop briefly when its local queue is full.
   Fine at IEX volumes; at SIP volumes move production to a dedicated thread.
