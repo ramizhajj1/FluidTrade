@@ -24,7 +24,3 @@ data/
 !.vscode/extensions.json
 .idea/
 .DS_Store
-
-# Claude Code project memory (local only)
-CLAUDE.md
-.claude/
