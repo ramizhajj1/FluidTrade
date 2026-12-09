@@ -1,0 +1,27 @@
+[project]
+name = "stream-processor"
+version = "0.1.0"
+description = "Redpanda trades/quotes -> 1-min bars (TimescaleDB) + latest quote (Redis)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "confluent-kafka>=2.6",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.7",
+    "structlog>=24.4",
+    # Reuse the ingester's message models (Envelope, Trade, ...) instead of redefining them.
+    # Tradeoff: couples the two services; see docs/ROADMAP.md (shared schema package).
+    "ingest-prices",
+]
+
+[project.scripts]
+stream-processor = "stream_processor.__main__:main"
+
+[tool.uv.sources]
+ingest-prices = { workspace = true }
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/stream_processor"]

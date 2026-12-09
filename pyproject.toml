@@ -3,7 +3,7 @@ name = "fluidtrade"
 version = "0.1.0"
 description = "Real-time and historical US equities market data platform"
 requires-python = ">=3.12,<3.13"
-dependencies = ["ingest-prices"]
+dependencies = ["ingest-prices", "stream-processor"]
 
 [dependency-groups]
 dev = [
@@ -23,6 +23,7 @@ members = ["services/*"]
 
 [tool.uv.sources]
 ingest-prices = { workspace = true }
+stream-processor = { workspace = true }
 
 # ---------- ruff ----------
 [tool.ruff]
@@ -44,7 +45,7 @@ select = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["ingest_prices", "conftest"]
+known-first-party = ["ingest_prices", "stream_processor", "conftest"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = [
@@ -58,8 +59,8 @@ known-first-party = ["ingest_prices", "conftest"]
 python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
-mypy_path = "services/ingest-prices/src"
-files = ["services/ingest-prices/src", "tests"]
+mypy_path = "services/ingest-prices/src,services/stream-processor/src"
+files = ["services/ingest-prices/src", "services/stream-processor/src", "tests"]
 
 [[tool.mypy.overrides]]
 module = ["testcontainers.*"]

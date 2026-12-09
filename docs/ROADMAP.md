@@ -45,6 +45,9 @@
 ## Deferred decisions / tech debt
 - **Schemas:** JSON now for debuggability. Move to Avro/Protobuf with Redpanda's built-in
   Schema Registry once there are multiple consumers (schema evolution + smaller payloads).
+- **Shared message models:** `stream-processor` imports `Envelope`/`Trade` from
+  `ingest-prices`, coupling the two services. Extract a shared schema package (or use the
+  schema registry) once a third consumer appears.
 - **Replication factor 1:** dev only. Prod would use 3 replicas with `min.insync.replicas=2`.
 - **Backpressure:** the producer blocks the event loop briefly when its local queue is full.
   Fine at IEX volumes; at SIP volumes move production to a dedicated thread.
