@@ -1,53 +1,78 @@
 # FluidTrade roadmap
 
-## Phase 1: market data platform
+Goal: a small pipeline I fully understand and can defend, not the biggest possible stack.
+Before adding any tool, write down the problem it solves and the simpler alternative,
+and default to the simpler one.
 
-### Milestone 1: scaffold + ingestion ✅ (built, pending first run)
-- uv workspace, ruff/mypy/pytest, CI (lint, types, tests, pip-audit, Trivy)
-- Compose stack: Redpanda (+ Console), TimescaleDB, Redis, all pinned and healthchecked
-- `ingest-prices`: Alpaca websocket (iex / sip / test) or JSONL replay -> pydantic validation
-  -> idempotent producer -> `trades.raw`, `quotes.raw`, `trades.corrections`, `ingest.dlq`
-- Reconnect with full-jitter exponential backoff; fatal Alpaca errors exit non-zero
-- `--record` captures real sessions in the replay format
+## Pipeline
 
-### Milestone 2: stream processor
-- Consume `trades.raw` + `trades.corrections`, build 1-min OHLCV bars per symbol
-- Dedupe on `(symbol, trade_id)`; apply corrections (`c`) and cancels (`x`) to the affected bar
-- Late/out-of-order trades: event-time windows with an allowed-lateness watermark;
-  re-emit (upsert) a bar when a late trade lands in an already-closed window
-- TimescaleDB hypertable `bars_1m` (upsert on `(symbol, bucket)`), continuous aggregates for 5m/1h
-- Latest quote per symbol in Redis (hash or JSON), with a TTL
-- Exactly-once-ish: commit offsets only after the DB write; idempotent upserts make replays safe
-- Decision to make: plain Python consumer vs Bytewax/Quix Streams vs Flink (likely plain
-  Python first, to show the fundamentals)
+```
+Alpaca websocket (or replay) → ingest-prices → Redpanda (trades.raw)
+  → bar-writer (plain Python consumer) → TimescaleDB → FastAPI
+```
 
-### Milestone 3: API gateway
-- FastAPI: `/bars`, `/quotes/latest`; pagination; OpenAPI docs
-- API keys stored hashed (argon2/sha256 + pepper); per-key token bucket in Redis (Lua script)
-- Response caching in Redis; later HMAC-signed webhooks
+## Milestones
 
-### Milestone 4: historical backfill
-- Airflow DAG pulls Alpaca historical bars (respecting 200 req/min on the free tier)
-- Land as partitioned Parquet (symbol/date), dbt models for cleaning + loading into TimescaleDB
-- Reconcile streamed bars vs historical bars (data quality check)
+### 0. Run and understand the ingestion service 🔄
+- `make up`, `make replay`, `make consume` working end to end.
+- Walk through every file in `services/ingest-prices/` until I can explain it.
+- List anything that's more complex than this scope needs, as suggestions (not changes).
 
-### Milestone 5: observability + performance
-- Prometheus metrics: messages/sec, DLQ rate, consumer lag, exchange->ingest->bar latency
-  (uses `received_at_ns` and `ts_ns` from the envelope)
-- Grafana dashboard, k6 load test against the API, README with diagram + measured numbers
+### 1. Simplify the repo ✅
+- Removed Redis and the Schema Registry from the compose stack.
+- Updated the README and this roadmap to the current scope. CI is unchanged.
 
-## Phase 2: SEC EDGAR fundamentals (not started)
-- `services/ingest-edgar/`: bulk `companyfacts` + filing feed + Form 4 insider trades
-- Bitemporal facts: valid time (fiscal period) × transaction time (`filed_at`)
-- `/fundamentals?as_of=` returns what was known at that time (no look-ahead bias)
-- SEC fair access: ≤10 req/s, declared User-Agent with contact info
+### 2. Bar writer ⏭️
+- A plain Python consumer reads `trades.raw` and inserts each trade into a `trades`
+  hypertable.
+- **Dedupe in the database:** a primary key on the trade's identity plus
+  `ON CONFLICT DO NOTHING`, so a redelivered or replayed trade is ignored.
+  Constraint to design around: TimescaleDB only allows unique keys on a hypertable if
+  they include its time column.
+- **Commit offsets only after the DB write** (auto-commit off). A crash can cause a
+  re-read but never a lost trade, and the dedupe makes the re-read harmless.
+- **`bars_1m` is a TimescaleDB continuous aggregate** over `trades` (open, high, low,
+  close, volume per symbol per minute), with a refresh policy. Late trades are picked up
+  the next time the aggregate refreshes that minute.
+- Tests use the replay fixture.
 
-## Deferred decisions / tech debt
-- **Schemas:** JSON now for debuggability. Move to Avro/Protobuf with Redpanda's built-in
-  Schema Registry once there are multiple consumers (schema evolution + smaller payloads).
-- **Replication factor 1:** dev only. Prod would use 3 replicas with `min.insync.replicas=2`.
-- **Backpressure:** the producer blocks the event loop briefly when its local queue is full.
-  Fine at IEX volumes; at SIP volumes move production to a dedicated thread.
-- **CI hardening:** pin GitHub Actions by commit SHA; add Dependabot/Renovate.
-- **Sample fixture** is hand-built from documented formats; replace it with a real
-  `make record-iex` capture once one exists.
+### 3. FastAPI read API
+- `GET /bars?symbol&start&end` (paginated), `GET /trades/latest?symbol`, `GET /health`.
+- The auto-generated `/docs` page.
+- An integration test against the running stack.
+
+### 4. Historical backfill
+- One Python script, run by hand or by cron, that pulls Alpaca historical bars into
+  TimescaleDB.
+- Respects the free tier's rate limit (200 requests per minute).
+
+### 5. Polish
+- README with an architecture diagram and a "Design decisions" section in my own words.
+- Measured numbers: messages per second, end-to-end latency (from `ts_ns` and
+  `received_at_ns`), and API p95 latency.
+- A short demo GIF.
+- Optional: a Grafana or Streamlit chart of the bars.
+
+## Cut from scope
+
+Each of these solves a real problem, just not one this project has yet:
+
+| Cut | Problem it solves | Why not now |
+|---|---|---|
+| Redis | Fast latest-value cache in front of the DB | TimescaleDB answers "latest trade" fast enough at this volume |
+| Trade-corrections handling | Bars stay correct when the exchange revises a trade | Adds a second input stream and update logic; documented as a known limitation |
+| Airflow + dbt | Scheduling and modeling many batch jobs | There's one backfill job; a script plus cron is enough |
+| Parquet history | Cheap columnar storage for large history | TimescaleDB holds this much data comfortably |
+| Schema Registry (Avro/Protobuf) | Schema evolution across many producers and consumers | One producer, one consumer, shared Python models |
+| API key hashing + rate limiting | Protecting a public, multi-user API | The API is local and single-user |
+| Prometheus + k6 | Continuous metrics and load testing | Numbers will be measured once with simple scripts in Milestone 5 |
+| Phase 2: SEC EDGAR fundamentals | Point-in-time financial data | A separate project's worth of work |
+
+## Known limitations
+- Trade corrections and cancels are not applied to bars.
+- Every trade counts toward bars, including condition codes real bar builders exclude.
+- Single-node, dev-mode Redpanda with a replication factor of 1.
+- JSON messages and shared Python models instead of a schema registry.
+- Free-tier IEX data only (not the consolidated SIP feed), at most 30 symbols.
+- The sample replay fixture is hand-built from Alpaca's documented formats; replace it
+  with a real `make record-iex` capture once one exists.

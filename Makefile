@@ -15,7 +15,7 @@ help: ## List targets
 setup: ## Install Python 3.12 + all deps into .venv
 	uv sync
 
-up: ## Start Redpanda, Console, TimescaleDB, Redis and wait until healthy
+up: ## Start Redpanda, Console, TimescaleDB and wait until healthy
 	$(COMPOSE) up -d --wait
 
 down: ## Stop the stack (keeps data volumes)
