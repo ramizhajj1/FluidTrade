@@ -16,12 +16,10 @@ services:
       # "external" for clients on your machine (localhost:19092).
       - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
       - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
-      - --schema-registry-addr=internal://0.0.0.0:8081,external://0.0.0.0:18081
       - --rpc-addr=redpanda:33145
       - --advertise-rpc-addr=redpanda:33145
     ports:
       - "19092:19092" # Kafka API
-      - "18081:18081" # Schema Registry (unused until we move off JSON)
       - "19644:9644" # Admin API
     volumes:
       - redpanda-data:/var/lib/redpanda/data
@@ -36,8 +34,6 @@ services:
     image: docker.redpanda.com/redpandadata/console:v2.7.2
     environment:
       KAFKA_BROKERS: redpanda:9092
-      KAFKA_SCHEMAREGISTRY_ENABLED: "true"
-      KAFKA_SCHEMAREGISTRY_URLS: http://redpanda:8081
     ports:
       - "8080:8080"
     depends_on:
@@ -58,19 +54,6 @@ services:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
-      retries: 20
-
-  redis:
-    image: redis:7.4.1-alpine
-    command: ["redis-server", "--appendonly", "yes"]
-    ports:
-      - "6379:6379"
-    volumes:
-      - redis-data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
       retries: 20
 
   # Optional: run the ingester in Docker instead of locally.
@@ -94,4 +77,3 @@ services:
 volumes:
   redpanda-data:
   timescale-data:
-  redis-data:

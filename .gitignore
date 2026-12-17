@@ -16,7 +16,7 @@ dist/
 .coverage
 htmlcov/
 
-# Local data (recordings, parquet, etc.)
+# Local data (replay recordings)
 data/
 
 # Editors / OS
@@ -24,7 +24,3 @@ data/
 !.vscode/extensions.json
 .idea/
 .DS_Store
-
-# Claude Code project memory (local only)
-CLAUDE.md
-.claude/
