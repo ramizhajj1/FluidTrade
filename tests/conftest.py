@@ -2,16 +2,11 @@ from pathlib import Path
 
 import pytest
 
-FIXTURES = Path(__file__).parent / "fixtures"
-SAMPLE_SESSION = FIXTURES / "sample_session.jsonl"
+SAMPLE_SESSION = Path(__file__).parent / "fixtures" / "sample_session.jsonl"
 
-# What sample_session.jsonl should route to. Keep in sync with the fixture.
-EXPECTED_COUNTS = {
-    "trades.raw": 4,  # 1 + 1 + 2 valid trades
-    "quotes.raw": 3,
-    "trades.corrections": 2,  # one correction ("c") + one cancel ("x")
-    "ingest.dlq": 2,  # one invalid price + one non-JSON line
-}
+# What sample_session.jsonl should produce. Keep in sync with the file.
+EXPECTED_TRADES = 5  # valid trades (the quote and the correction are skipped)
+EXPECTED_DLQ = 2  # one trade with a bad price + one line that isn't JSON
 
 
 @pytest.fixture

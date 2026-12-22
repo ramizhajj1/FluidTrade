@@ -1,22 +1,23 @@
 COMPOSE := docker compose -f infra/docker-compose.yml
 RPK     := $(COMPOSE) exec redpanda rpk
-INGEST  := uv run python -m ingest_prices
+INGEST  := uv run python -m fluidtrade.ingest
 TOPIC   ?= trades.raw
 N       ?= 10
 STAMP   := $(shell date +%Y%m%d-%H%M%S)
 
 .DEFAULT_GOAL := help
-.PHONY: help setup up down nuke ps logs test test-all lint fmt replay ingest-test ingest-iex \
-        record-test record-iex consume topics docker-build
+.PHONY: help setup up down nuke ps logs topics test test-all lint fmt \
+        replay ingest-test ingest-iex record-iex consume
 
 help: ## List targets
-	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-14s %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-12s %s\n", $$1, $$2}'
 
 setup: ## Install Python 3.12 + all deps into .venv
 	uv sync
 
-up: ## Start Redpanda, Console, TimescaleDB and wait until healthy
+up: ## Start Redpanda, Console, TimescaleDB, wait until healthy, create topics
 	$(COMPOSE) up -d --wait
+	$(MAKE) topics
 
 down: ## Stop the stack (keeps data volumes)
 	$(COMPOSE) down
@@ -29,6 +30,12 @@ ps: ## Show container status
 
 logs: ## Tail stack logs
 	$(COMPOSE) logs -f --tail=100
+
+# The leading "-" lets make carry on if the topics already exist.
+topics: ## Create the topics (safe to re-run) and list them
+	-$(RPK) topic create trades.raw --partitions 3
+	-$(RPK) topic create ingest.dlq --partitions 1
+	$(RPK) topic list
 
 test: ## Unit tests (no Docker needed)
 	uv run pytest -m "not integration"
@@ -45,26 +52,17 @@ fmt: ## Auto-format and fix lint where possible
 	uv run ruff format .
 	uv run ruff check --fix .
 
-replay: ## Replay the sample fixture into the running stack
-	$(INGEST) --source replay --replay-file tests/fixtures/sample_session.jsonl
+replay: ## Replay the sample session into Redpanda
+	$(INGEST) --replay tests/fixtures/sample_session.jsonl
 
 ingest-test: ## Stream Alpaca's 24/7 test feed (FAKEPACA); needs keys in .env
-	$(INGEST) --source test
+	$(INGEST) --feed test
 
-ingest-iex: ## Stream live IEX data for SYMBOLS; needs keys in .env, market hours
-	$(INGEST) --source iex
+ingest-iex: ## Stream live IEX trades for SYMBOLS; needs keys in .env, market hours
+	$(INGEST) --feed iex
 
-record-test: ## Like ingest-test, and also save raw frames to data/recordings/
-	$(INGEST) --source test --record data/recordings/test-$(STAMP).jsonl
-
-record-iex: ## Like ingest-iex, and also save raw frames to data/recordings/
-	$(INGEST) --source iex --record data/recordings/iex-$(STAMP).jsonl
+record-iex: ## Like ingest-iex, and also save every message to data/
+	$(INGEST) --feed iex --record data/iex-$(STAMP).jsonl
 
 consume: ## Print N messages from TOPIC (e.g. make consume TOPIC=ingest.dlq N=5)
 	$(RPK) topic consume $(TOPIC) --offset start --num $(N)
-
-topics: ## List topics and partition counts
-	$(RPK) topic list
-
-docker-build: ## Build the ingester image
-	docker build -f services/ingest-prices/Dockerfile -t fluidtrade/ingest-prices:dev .

@@ -7,21 +7,25 @@ and default to the simpler one.
 ## Pipeline
 
 ```
-Alpaca websocket (or replay) → ingest-prices → Redpanda (trades.raw)
+Alpaca websocket (or replay) → ingest → Redpanda (trades.raw)
   → bar-writer (plain Python consumer) → TimescaleDB → FastAPI
 ```
 
 ## Milestones
 
-### 0. Run and understand the ingestion service 🔄
+### 0. Run and understand the ingestion 🔄
 - `make up`, `make replay`, `make consume` working end to end.
-- Walk through every file in `services/ingest-prices/` until I can explain it.
-- List anything that's more complex than this scope needs, as suggestions (not changes).
+- Walk through `src/fluidtrade/` (config, models, ingest) until I can explain every line.
 
 ### 1. Simplify the repo ✅
 - Removed Redis and the Schema Registry from the compose stack.
 - Updated the README and this roadmap to the current scope.
 - CI trimmed to ruff + pytest; mypy runs locally in normal (non-strict) mode.
+- Rewrote the ingester as one small synchronous file (`src/fluidtrade/ingest.py`):
+  trades only, a flat JSON message, a simple reconnect loop, raw-line record/replay,
+  standard-library logging, topics created by `make up`.
+- One Python package (`src/fluidtrade/`) instead of a uv workspace of services; removed
+  the Dockerfile and the ingester's Docker service (it runs with `uv run`).
 
 ### 2. Bar writer ⏭️
 - A plain Python consumer reads `trades.raw` and inserts each trade into a `trades`
@@ -49,8 +53,8 @@ Alpaca websocket (or replay) → ingest-prices → Redpanda (trades.raw)
 
 ### 5. Polish
 - README with an architecture diagram and a "Design decisions" section in my own words.
-- Measured numbers: messages per second, end-to-end latency (from `ts_ns` and
-  `received_at_ns`), and API p95 latency.
+- Measured numbers: messages per second, end-to-end latency (from `timestamp` and
+  `received_at`), and API p95 latency.
 - A short demo GIF.
 - Optional: a Grafana or Streamlit chart of the bars.
 
@@ -61,7 +65,7 @@ Each of these solves a real problem, just not one this project has yet:
 | Cut | Problem it solves | Why not now |
 |---|---|---|
 | Redis | Fast latest-value cache in front of the DB | TimescaleDB answers "latest trade" fast enough at this volume |
-| Trade-corrections handling | Bars stay correct when the exchange revises a trade | Adds a second input stream and update logic; documented as a known limitation |
+| Trade-corrections handling | Bars stay correct when the exchange revises a trade | Adds update logic for already-written trades; documented as a known limitation |
 | Airflow + dbt | Scheduling and modeling many batch jobs | There's one backfill job; a script plus cron is enough |
 | Parquet history | Cheap columnar storage for large history | TimescaleDB holds this much data comfortably |
 | Schema Registry (Avro/Protobuf) | Schema evolution across many producers and consumers | One producer, one consumer, shared Python models |
@@ -70,7 +74,8 @@ Each of these solves a real problem, just not one this project has yet:
 | Phase 2: SEC EDGAR fundamentals | Point-in-time financial data | A separate project's worth of work |
 
 ## Known limitations
-- Trade corrections and cancels are not applied to bars.
+- Trade corrections and cancels are skipped by the ingester, so they don't affect bars.
+- Timestamps are stored to the microsecond (PostgreSQL's precision), not Alpaca's nanoseconds.
 - Every trade counts toward bars, including condition codes real bar builders exclude.
 - Single-node, dev-mode Redpanda with a replication factor of 1.
 - JSON messages and shared Python models instead of a schema registry.
