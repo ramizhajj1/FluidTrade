@@ -56,24 +56,6 @@ services:
       timeout: 5s
       retries: 20
 
-  # Optional: run the ingester in Docker instead of locally.
-  #   docker compose -f infra/docker-compose.yml --profile ingest up -d --build
-  ingest-prices:
-    profiles: [ingest]
-    build:
-      context: ..
-      dockerfile: services/ingest-prices/Dockerfile
-    env_file:
-      - path: ../.env
-        required: false
-    environment:
-      KAFKA_BOOTSTRAP: redpanda:9092
-    command: ["--source", "${INGEST_SOURCE:-test}"]
-    restart: unless-stopped
-    depends_on:
-      redpanda:
-        condition: service_healthy
-
 volumes:
   redpanda-data:
   timescale-data:
