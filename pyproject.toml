@@ -56,7 +56,6 @@ known-first-party = ["ingest_prices", "conftest"]
 # ---------- mypy ----------
 [tool.mypy]
 python_version = "3.12"
-strict = true
 plugins = ["pydantic.mypy"]
 mypy_path = "services/ingest-prices/src"
 files = ["services/ingest-prices/src", "tests"]

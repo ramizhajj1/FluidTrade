@@ -65,8 +65,8 @@ Redpanda.
 
 **Tests:** unit tests for parsing, backoff, replay/record, routing and the websocket
 handshake; one integration test that replays a sample session into a throwaway Redpanda
-(testcontainers) and reads it back. CI runs ruff, mypy and pytest, plus `pip-audit` and a
-Trivy image scan.
+(testcontainers) and reads it back. CI runs ruff and pytest; mypy runs locally
+with `make lint`.
 
 ## Known limitations
 

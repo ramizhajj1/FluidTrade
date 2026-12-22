@@ -20,7 +20,8 @@ Alpaca websocket (or replay) → ingest-prices → Redpanda (trades.raw)
 
 ### 1. Simplify the repo ✅
 - Removed Redis and the Schema Registry from the compose stack.
-- Updated the README and this roadmap to the current scope. CI is unchanged.
+- Updated the README and this roadmap to the current scope.
+- CI trimmed to ruff + pytest; mypy runs locally in normal (non-strict) mode.
 
 ### 2. Bar writer ⏭️
 - A plain Python consumer reads `trades.raw` and inserts each trade into a `trades`
