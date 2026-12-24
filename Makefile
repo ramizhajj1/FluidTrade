@@ -6,7 +6,7 @@ N       ?= 10
 STAMP   := $(shell date +%Y%m%d-%H%M%S)
 
 .DEFAULT_GOAL := help
-.PHONY: help setup up down nuke ps logs topics test test-all lint fmt \
+.PHONY: help setup up down nuke ps logs topics db psql test test-all lint fmt \
         replay ingest-test ingest-iex record-iex consume
 
 help: ## List targets
@@ -36,6 +36,12 @@ topics: ## Create the topics (safe to re-run) and list them
 	-$(RPK) topic create trades.raw --partitions 3
 	-$(RPK) topic create ingest.dlq --partitions 1
 	$(RPK) topic list
+
+db: ## Apply sql/schema.sql to TimescaleDB (safe to re-run)
+	$(COMPOSE) exec -T timescaledb psql -U fluidtrade -d marketdata -v ON_ERROR_STOP=1 < sql/schema.sql
+
+psql: ## Open a psql shell on TimescaleDB
+	$(COMPOSE) exec timescaledb psql -U fluidtrade -d marketdata
 
 test: ## Unit tests (no Docker needed)
 	uv run pytest -m "not integration"
