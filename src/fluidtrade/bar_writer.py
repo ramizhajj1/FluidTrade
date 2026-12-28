@@ -91,7 +91,8 @@ def run(consumer: Consumer, conn: psycopg.Connection, until_idle: bool = False) 
     while True:
         messages = consumer.consume(num_messages=BATCH_SIZE, timeout=1.0)
         if not messages:
-            if until_idle:
+            # An empty poll before we've joined the group just means "not ready yet".
+            if until_idle and consumer.assignment():
                 return
             continue
         inserted, duplicates, skipped = write_batch(conn, messages)
