@@ -11,8 +11,8 @@ It's infrastructure only, not a trading bot.
 Alpaca websocket (IEX / test stream / replay file)
    → ingest            validate, normalize, key by symbol
    → Redpanda          trades.raw (+ ingest.dlq for invalid messages)
-   → bar-writer        plain Python consumer, inserts trades       (Milestone 2)
-   → TimescaleDB       trades hypertable → bars_1m continuous agg   (Milestone 2)
+   → bar-writer        plain Python consumer, inserts trades
+   → TimescaleDB       trades hypertable → bars_1m continuous aggregate
    → FastAPI           /bars, /trades/latest, /health               (Milestone 3)
 Backfill script        Alpaca historical bars → TimescaleDB         (Milestone 4)
 ```
@@ -25,10 +25,10 @@ Docker Compose · GitHub Actions · pydantic · pytest · ruff · mypy
 | # | Milestone | Status |
 |---|-----------|--------|
 | — | Ingestion (`fluidtrade.ingest`) | ✅ Built and simplified |
-| 0 | Run and understand the ingestion end to end | 🔄 In progress |
+| 0 | Run and understand the ingestion end to end | ✅ Done |
 | 1 | Simplify the repo to the current scope | ✅ Done |
-| 2 | Bar writer: consumer → `trades` hypertable → `bars_1m` | ⏭️ Next |
-| 3 | FastAPI read API | Planned |
+| 2 | Bar writer: consumer → `trades` hypertable → `bars_1m` | ✅ Done |
+| 3 | FastAPI read API | ⏭️ Next |
 | 4 | Historical backfill script | Planned |
 | 5 | Polish: diagram, design decisions, measured numbers, demo | Planned |
 
@@ -68,6 +68,29 @@ handshake; one integration test that replays the sample session into a throwaway
 (testcontainers) and reads it back. CI runs ruff and pytest; mypy runs locally with
 `make lint`.
 
+### ✅ Bar writer (`src/fluidtrade/bar_writer.py`, `sql/schema.sql`)
+
+Reads `trades.raw` and writes each trade into TimescaleDB. The database builds the bars.
+
+- **Schema:** a `trades` hypertable (chunked by trade time) with primary key
+  `(symbol, trade_id, ts)`. TimescaleDB requires the time column in every unique key,
+  because uniqueness can only be checked within one time chunk.
+- **Batches:** up to 500 messages per poll, inserted in one transaction with
+  `INSERT … ON CONFLICT DO NOTHING`.
+- **Delivery: at least once, with no duplicates.** Auto-commit is off; offsets are
+  committed to Redpanda only after the database commit. A crash between the two means
+  the batch is read again on restart, and the primary key turns the repeats into no-ops.
+- **Bars:** `bars_1m` is a continuous aggregate (open, high, low, close, volume and trade
+  count per symbol per minute). A refresh policy recomputes the last hour every minute,
+  skipping the minute still in progress, so bars run 1–2 minutes behind live trades.
+- **Bad messages** are logged with their topic, partition and offset, then skipped. The
+  ingester already validated them, so one here means a bug rather than bad data.
+
+**Tests:** unit tests for message → row; integration tests with a throwaway Redpanda and
+TimescaleDB that check the rows and bars from the sample session, that reading everything
+twice adds no duplicates, and that a crash before the offset commit loses and doubles
+nothing.
+
 ## Known limitations
 
 These are deliberate scope cuts, not oversights:
@@ -82,6 +105,8 @@ These are deliberate scope cuts, not oversights:
   `Trade` model instead of a versioned schema.
 - **Timestamps are stored to the microsecond.** Alpaca sends nanoseconds, but PostgreSQL
   stores microseconds, so the extra digits are dropped when parsing.
+- **Bars lag live trades by 1–2 minutes,** because the refresh policy only stores
+  finished minutes. `/trades/latest` (Milestone 3) covers "right now".
 - **Free-tier data only:** IEX trades, not the full consolidated (SIP) feed, and at most
   30 symbols.
 
@@ -95,6 +120,9 @@ make setup                    # Python 3.12 + deps
 make up                       # Redpanda, Console, TimescaleDB + topics
 make replay                   # push the sample session into Redpanda
 make consume TOPIC=trades.raw
+make db                       # create the tables (safe to re-run)
+make bar-writer-once          # write the trades into TimescaleDB, then exit
+make psql                     # then: SELECT * FROM trades;
 ```
 
 Redpanda Console: http://localhost:8080
@@ -111,6 +139,9 @@ Redpanda Console: http://localhost:8080
 | `make ingest-iex` | Stream live IEX trades for `SYMBOLS` (market hours) |
 | `make record-iex` | Same as above, and save every message to `data/` for replay |
 | `make consume TOPIC=… N=…` | Print messages from a topic |
+| `make db` | Apply `sql/schema.sql` to TimescaleDB (safe to re-run) |
+| `make bar-writer` / `make bar-writer-once` | Write `trades.raw` into TimescaleDB, until Ctrl-C / until caught up |
+| `make psql` | Open a SQL shell on TimescaleDB |
 
 ## Repo layout
 
@@ -119,8 +150,10 @@ src/fluidtrade/
   config.py               settings from env vars / .env
   models.py               the Trade model shared by the whole pipeline
   ingest.py               Alpaca (or replay file) → Redpanda
+  bar_writer.py           Redpanda → TimescaleDB
+sql/schema.sql            trades hypertable, bars_1m continuous aggregate
 infra/                    docker-compose stack
-tests/                    pytest (test_redpanda.py needs Docker)
+tests/                    pytest (integration tests need Docker)
 tests/fixtures/           sample replay session
 docs/ROADMAP.md           milestones and scope decisions
 .github/workflows/        CI

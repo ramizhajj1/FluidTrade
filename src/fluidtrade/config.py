@@ -13,4 +13,6 @@ class Settings(BaseSettings):
     symbols: str = "AAPL,MSFT"  # comma-separated; the free tier allows up to 30
 
     kafka_bootstrap: str = "localhost:19092"
+    # Dev-only password, same as in infra/docker-compose.yml, so not a secret.
+    database_url: str = "postgresql://fluidtrade:fluidtrade-dev-only@localhost:5432/marketdata"
     log_level: str = "INFO"

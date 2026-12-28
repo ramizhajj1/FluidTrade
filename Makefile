@@ -6,8 +6,9 @@ N       ?= 10
 STAMP   := $(shell date +%Y%m%d-%H%M%S)
 
 .DEFAULT_GOAL := help
-.PHONY: help setup up down nuke ps logs topics test test-all lint fmt \
-        replay ingest-test ingest-iex record-iex consume
+.PHONY: help setup up down nuke ps logs topics db psql test test-all lint fmt \
+        replay ingest-test ingest-iex record-iex consume \
+        bar-writer bar-writer-once
 
 help: ## List targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-12s %s\n", $$1, $$2}'
@@ -37,6 +38,12 @@ topics: ## Create the topics (safe to re-run) and list them
 	-$(RPK) topic create ingest.dlq --partitions 1
 	$(RPK) topic list
 
+db: ## Apply sql/schema.sql to TimescaleDB (safe to re-run)
+	$(COMPOSE) exec -T timescaledb psql -U fluidtrade -d marketdata -v ON_ERROR_STOP=1 < sql/schema.sql
+
+psql: ## Open a psql shell on TimescaleDB
+	$(COMPOSE) exec timescaledb psql -U fluidtrade -d marketdata
+
 test: ## Unit tests (no Docker needed)
 	uv run pytest -m "not integration"
 
@@ -63,6 +70,12 @@ ingest-iex: ## Stream live IEX trades for SYMBOLS; needs keys in .env, market ho
 
 record-iex: ## Like ingest-iex, and also save every message to data/
 	$(INGEST) --feed iex --record data/iex-$(STAMP).jsonl
+
+bar-writer: ## Write trades.raw into TimescaleDB (run `make db` first; Ctrl-C to stop)
+	uv run python -m fluidtrade.bar_writer
+
+bar-writer-once: ## Same, but exit once caught up
+	uv run python -m fluidtrade.bar_writer --until-idle
 
 consume: ## Print N messages from TOPIC (e.g. make consume TOPIC=ingest.dlq N=5)
 	$(RPK) topic consume $(TOPIC) --offset start --num $(N)

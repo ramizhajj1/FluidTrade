@@ -13,7 +13,7 @@ Alpaca websocket (or replay) → ingest → Redpanda (trades.raw)
 
 ## Milestones
 
-### 0. Run and understand the ingestion 🔄
+### 0. Run and understand the ingestion ✅
 - `make up`, `make replay`, `make consume` working end to end.
 - Walk through `src/fluidtrade/` (config, models, ingest) until I can explain every line.
 
@@ -27,21 +27,25 @@ Alpaca websocket (or replay) → ingest → Redpanda (trades.raw)
 - One Python package (`src/fluidtrade/`) instead of a uv workspace of services; removed
   the Dockerfile and the ingester's Docker service (it runs with `uv run`).
 
-### 2. Bar writer ⏭️
-- A plain Python consumer reads `trades.raw` and inserts each trade into a `trades`
-  hypertable.
-- **Dedupe in the database:** a primary key on the trade's identity plus
+### 2. Bar writer ✅
+- `src/fluidtrade/bar_writer.py`: a plain Python consumer reads `trades.raw` in batches
+  of up to 500 and inserts them into the `trades` hypertable (`sql/schema.sql`,
+  applied with `make db`).
+- **Dedupe in the database:** primary key `(symbol, trade_id, ts)` plus
   `ON CONFLICT DO NOTHING`, so a redelivered or replayed trade is ignored.
-  Constraint to design around: TimescaleDB only allows unique keys on a hypertable if
-  they include its time column.
+  TimescaleDB only allows unique keys that include the time column, since uniqueness is
+  checked within one time chunk.
 - **Commit offsets only after the DB write** (auto-commit off). A crash can cause a
   re-read but never a lost trade, and the dedupe makes the re-read harmless.
 - **`bars_1m` is a TimescaleDB continuous aggregate** over `trades` (open, high, low,
   close, volume per symbol per minute), with a refresh policy. Late trades are picked up
-  the next time the aggregate refreshes that minute.
-- Tests use the replay fixture.
+  the next time the aggregate refreshes that minute. The policy refreshes the last hour
+  every minute and skips the current minute, so bars lag live trades by 1–2 minutes.
+- Tests (`tests/test_bar_writer.py`) replay the fixture through throwaway Redpanda and
+  TimescaleDB containers: rows and bars are correct, re-reading adds no duplicates, and a
+  crash before the offset commit loses and doubles nothing.
 
-### 3. FastAPI read API
+### 3. FastAPI read API ⏭️
 - `GET /bars?symbol&start&end` (paginated), `GET /trades/latest?symbol`, `GET /health`.
 - The auto-generated `/docs` page.
 - An integration test against the running stack.
@@ -78,6 +82,7 @@ Each of these solves a real problem, just not one this project has yet:
 - Timestamps are stored to the microsecond (PostgreSQL's precision), not Alpaca's nanoseconds.
 - Every trade counts toward bars, including condition codes real bar builders exclude.
 - Single-node, dev-mode Redpanda with a replication factor of 1.
+- Bars lag live trades by 1–2 minutes (only finished minutes are stored).
 - JSON messages and shared Python models instead of a schema registry.
 - Free-tier IEX data only (not the consolidated SIP feed), at most 30 symbols.
 - The sample replay fixture is hand-built from Alpaca's documented formats; replace it

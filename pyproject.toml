@@ -5,6 +5,7 @@ description = "Alpaca trades -> Redpanda -> TimescaleDB -> FastAPI"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "confluent-kafka>=2.6",
+    "psycopg[binary]>=3.2",
     "pydantic>=2.11",
     "pydantic-settings>=2.7",
     "websockets>=14.1",
