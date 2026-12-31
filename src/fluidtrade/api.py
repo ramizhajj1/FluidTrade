@@ -4,11 +4,15 @@ uvicorn fluidtrade.api:app --reload     # then open http://localhost:8000/docs
 """
 
 from collections.abc import Iterator
+from datetime import datetime
+from decimal import Decimal
 from typing import Annotated
 
 import psycopg
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Query, Request
 from fastapi.responses import JSONResponse
+from psycopg.rows import dict_row
+from pydantic import BaseModel
 
 from fluidtrade.config import Settings
 
@@ -26,6 +30,18 @@ def get_conn() -> Iterator[psycopg.Connection]:
 
 
 Conn = Annotated[psycopg.Connection, Depends(get_conn)]
+Symbol = Annotated[str, Query(min_length=1, max_length=10, examples=["AAPL"])]
+
+
+class TradeOut(BaseModel):
+    """One trade, as the API returns it. Prices are exact decimals, sent as strings."""
+
+    timestamp: datetime
+    symbol: str
+    price: Decimal
+    size: int
+    exchange: str
+    conditions: list[str]
 
 
 @app.exception_handler(psycopg.OperationalError)
@@ -39,3 +55,23 @@ def health(conn: Conn) -> dict[str, str]:
     """OK if the API is up and can query the database."""
     conn.execute("SELECT 1")
     return {"status": "ok"}
+
+
+@app.get("/trades/latest")
+def latest_trades(
+    conn: Conn, symbol: Symbol, limit: Annotated[int, Query(ge=1, le=1000)] = 10
+) -> list[TradeOut]:
+    """The most recent trades for a symbol, newest first. Empty if there are none."""
+    # %s placeholders: psycopg sends the values separately from the SQL, so user input
+    # can never change the query (no SQL injection).
+    rows = conn.cursor(row_factory=dict_row).execute(
+        """
+        SELECT ts AS timestamp, symbol, price, size, exchange, conditions
+        FROM trades
+        WHERE symbol = %s
+        ORDER BY ts DESC
+        LIMIT %s
+        """,
+        (symbol.upper(), limit),
+    )
+    return [TradeOut(**row) for row in rows]
