@@ -5,6 +5,7 @@ pointed at the throwaway TimescaleDB from conftest.py.
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import psycopg
 import pytest
@@ -183,4 +184,78 @@ def test_bars_pagination_walks_every_bar_once(client: TestClient) -> None:
 )
 def test_bars_rejects_bad_ranges(offline_client: TestClient, params: dict[str, str]) -> None:
     response = offline_client.get("/bars", params={"symbol": "AAPL", **params})
+    assert response.status_code == 422
+
+
+NEW_YORK = ZoneInfo("America/New_York")
+
+
+def new_york(days_ago: int, hour: int, minute: int) -> datetime:
+    """A recent time, given as New York wall-clock time (whatever the DST offset)."""
+    day = datetime.now(NEW_YORK).date() - timedelta(days=days_ago)
+    return datetime(day.year, day.month, day.day, hour, minute, tzinfo=NEW_YORK)
+
+
+@pytest.fixture
+def two_days_of_trades(conn: psycopg.Connection, database_url: str) -> None:
+    """Symbol PROF over two recent days:
+    day 1: 09:30 slot 100 -> 101 (+1%),  10:00 slot 101 -> 100
+    day 2: 09:30 slot 100 ->  99 (-1%)
+    plus trades before the open and at the close, which must be ignored.
+    """
+    trades = [
+        (1, 9, 30, "100"),
+        (1, 9, 45, "101"),
+        (1, 10, 0, "101"),
+        (1, 10, 15, "100"),
+        (2, 9, 30, "100"),
+        (2, 9, 45, "99"),
+        (2, 9, 0, "500"),  # pre-market
+        (2, 16, 0, "500"),  # after the close
+    ]
+    for trade_id, (days_ago, hour, minute, price) in enumerate(trades):
+        insert_trade(conn, "PROF", trade_id, new_york(days_ago, hour, minute), price)
+    refresh_bars(database_url)
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("two_days_of_trades")
+def test_profile_averages_each_slot_across_days(client: TestClient) -> None:
+    response = client.get("/profile", params={"symbol": "prof", "days": 7})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["symbol"], body["slot_minutes"], body["timezone"]) == (
+        "PROF",
+        30,
+        "America/New_York",
+    )
+    # Slots are New York times: the trades were at 9:30 local, whatever the UTC offset.
+    # The 9:00 and 16:00 trades are outside regular hours, so they make no slot.
+    first, second = body["slots"]
+    assert first["slot"] == "09:30:00"
+    assert first["days"] == 2
+    assert first["avg_return_pct"] == pytest.approx(0.0)  # +1% and -1% cancel out...
+    assert first["avg_abs_return_pct"] == pytest.approx(1.0)  # ...but it moved 1% a day
+    assert first["avg_volume"] == pytest.approx(200)  # 2 trades x 100 shares
+    assert second["slot"] == "10:00:00"
+    assert second["days"] == 1
+    assert second["avg_return_pct"] == pytest.approx(-100 / 101)
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("two_days_of_trades")
+def test_profile_hourly_slots_start_at_the_open(client: TestClient) -> None:
+    response = client.get("/profile", params={"symbol": "PROF", "days": 7, "slot_minutes": 60})
+    [slot] = response.json()["slots"]
+    assert slot["slot"] == "09:30:00"  # 9:30-10:30, not 9:00-10:00
+    assert slot["days"] == 2
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{"slot_minutes": 7}, {"slot_minutes": 120}, {"days": 0}, {"days": 366}],
+)
+def test_profile_rejects_bad_params(offline_client: TestClient, params: dict[str, int]) -> None:
+    response = offline_client.get("/profile", params={"symbol": "AAPL", **params})
     assert response.status_code == 422

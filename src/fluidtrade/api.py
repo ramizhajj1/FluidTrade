@@ -4,7 +4,7 @@ uvicorn fluidtrade.api:app --reload     # then open http://localhost:8000/docs
 """
 
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import datetime, time
 from decimal import Decimal
 from typing import Annotated
 
@@ -63,6 +63,24 @@ class BarsPage(BaseModel):
     symbol: str
     bars: list[BarOut]
     next_start: datetime | None
+
+
+class ProfileSlot(BaseModel):
+    """How the stock moved in one time-of-day slot, averaged over the days with data."""
+
+    slot: time  # start of the slot, New York time
+    days: int  # days that had trades in this slot
+    avg_return_pct: float  # average (close - open) / open: drift up or down
+    avg_abs_return_pct: float  # average size of the move, either way: how jumpy
+    avg_volume: float
+
+
+class Profile(BaseModel):
+    symbol: str
+    days: int
+    slot_minutes: int
+    timezone: str
+    slots: list[ProfileSlot]
 
 
 @app.exception_handler(psycopg.OperationalError)
@@ -130,3 +148,63 @@ def bars(
     )
     next_start = rows.pop()["time"] if len(rows) > limit else None
     return BarsPage(symbol=symbol, bars=[BarOut(**row) for row in rows], next_start=next_start)
+
+
+MARKET_TZ = "America/New_York"
+
+# 1. Per day and per slot: the slot's open (first bar's open), close (last bar's close)
+#    and volume. Bars are converted to New York time first, so "09:30" means the opening
+#    bell all year, through daylight saving changes. Only regular hours (9:30-16:00).
+# 2. Per slot: average those over all the days.
+PROFILE_SQL = """
+WITH per_day AS (
+    SELECT
+        (bucket AT TIME ZONE %(tz)s)::date AS day,
+        time_bucket(
+            make_interval(mins => %(slot)s),
+            bucket AT TIME ZONE %(tz)s,
+            origin => '2000-01-03 09:30'  -- line slots up with the 9:30 open
+        )::time AS slot,
+        first(open, bucket) AS open,
+        last(close, bucket) AS close,
+        sum(volume) AS volume
+    FROM bars_1m
+    WHERE symbol = %(symbol)s
+      AND bucket >= now() - make_interval(days => %(days)s)
+      AND (bucket AT TIME ZONE %(tz)s)::time >= '09:30'
+      AND (bucket AT TIME ZONE %(tz)s)::time < '16:00'
+    GROUP BY day, slot
+)
+SELECT
+    slot,
+    count(*) AS days,
+    avg((close - open) / open * 100)::float8 AS avg_return_pct,
+    avg(abs(close - open) / open * 100)::float8 AS avg_abs_return_pct,
+    avg(volume)::float8 AS avg_volume
+FROM per_day
+GROUP BY slot
+ORDER BY slot
+"""
+
+
+@app.get("/profile")
+def profile(
+    conn: Conn,
+    symbol: Symbol,
+    days: Annotated[int, Query(ge=1, le=365)] = 90,
+    slot_minutes: Annotated[int, Query(ge=5, le=60)] = 30,
+) -> Profile:
+    """How a symbol typically moves at each time of day (New York time, regular hours),
+    averaged over the last `days` days. Slots with no data are left out."""
+    if 60 % slot_minutes:
+        raise HTTPException(status_code=422, detail="slot_minutes must divide 60 (5, 10, 15...)")
+    symbol = symbol.upper()
+    params = {"tz": MARKET_TZ, "slot": slot_minutes, "symbol": symbol, "days": days}
+    rows = conn.cursor(row_factory=dict_row).execute(PROFILE_SQL, params)
+    return Profile(
+        symbol=symbol,
+        days=days,
+        slot_minutes=slot_minutes,
+        timezone=MARKET_TZ,
+        slots=[ProfileSlot(**row) for row in rows],
+    )
