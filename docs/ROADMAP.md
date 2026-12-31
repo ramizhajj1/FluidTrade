@@ -45,15 +45,22 @@ Alpaca websocket (or replay) → ingest → Redpanda (trades.raw)
   TimescaleDB containers: rows and bars are correct, re-reading adds no duplicates, and a
   crash before the offset commit loses and doubles nothing.
 
-### 3. FastAPI read API ⏭️
-- `GET /bars?symbol&start&end` (paginated), `GET /trades/latest?symbol`, `GET /health`.
-- The auto-generated `/docs` page.
-- An integration test against the running stack.
+### 3. FastAPI read API ✅
+- `src/fluidtrade/api.py`: `GET /health` (checks the database, 503 if it's down),
+  `GET /trades/latest?symbol&limit`, `GET /bars?symbol&start&end&limit` with keyset
+  pagination (`next_start`), and the auto-generated `/docs` page.
+- `GET /profile?symbol&days&slot_minutes`: average return, average absolute return and
+  average volume per time-of-day slot, in New York time, regular hours only. This is
+  for looking at how the stocks in `SYMBOLS` (my portfolio) move at different times of
+  day.
+- One connection per request through a FastAPI dependency; tests override it to use a
+  throwaway TimescaleDB (`tests/test_api.py`, fixtures shared in `tests/conftest.py`).
 
-### 4. Historical backfill
+### 4. Historical backfill ⏭️
 - One Python script, run by hand or by cron, that pulls Alpaca historical bars into
   TimescaleDB.
 - Respects the free tier's rate limit (200 requests per minute).
+- Gives `/profile` months of history instead of only the days the ingester ran.
 
 ### 5. Polish
 - README with an architecture diagram and a "Design decisions" section in my own words.
@@ -85,5 +92,6 @@ Each of these solves a real problem, just not one this project has yet:
 - Bars lag live trades by 1–2 minutes (only finished minutes are stored).
 - JSON messages and shared Python models instead of a schema registry.
 - Free-tier IEX data only (not the consolidated SIP feed), at most 30 symbols.
+- The API has no authentication or rate limiting; it's meant to run locally.
 - The sample replay fixture is hand-built from Alpaca's documented formats; replace it
   with a real `make record-iex` capture once one exists.

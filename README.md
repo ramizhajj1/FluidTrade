@@ -13,7 +13,7 @@ Alpaca websocket (IEX / test stream / replay file)
    → Redpanda          trades.raw (+ ingest.dlq for invalid messages)
    → bar-writer        plain Python consumer, inserts trades
    → TimescaleDB       trades hypertable → bars_1m continuous aggregate
-   → FastAPI           /bars, /trades/latest, /health               (Milestone 3)
+   → FastAPI           /health, /trades/latest, /bars, /profile
 Backfill script        Alpaca historical bars → TimescaleDB         (Milestone 4)
 ```
 
@@ -28,8 +28,8 @@ Docker Compose · GitHub Actions · pydantic · pytest · ruff · mypy
 | 0 | Run and understand the ingestion end to end | ✅ Done |
 | 1 | Simplify the repo to the current scope | ✅ Done |
 | 2 | Bar writer: consumer → `trades` hypertable → `bars_1m` | ✅ Done |
-| 3 | FastAPI read API | ⏭️ Next |
-| 4 | Historical backfill script | Planned |
+| 3 | FastAPI read API | ✅ Done |
+| 4 | Historical backfill script | ⏭️ Next |
 | 5 | Polish: diagram, design decisions, measured numbers, demo | Planned |
 
 Details for each milestone are in [docs/ROADMAP.md](docs/ROADMAP.md).
@@ -91,6 +91,39 @@ TimescaleDB that check the rows and bars from the sample session, that reading e
 twice adds no duplicates, and that a crash before the offset commit loses and doubles
 nothing.
 
+### ✅ Read API (`src/fluidtrade/api.py`)
+
+FastAPI over TimescaleDB. `make api`, then open http://localhost:8000/docs to try every
+endpoint in the browser.
+
+| Endpoint | Returns |
+|---|---|
+| `GET /health` | `{"status": "ok"}` if the API can query the database, otherwise 503 |
+| `GET /trades/latest?symbol=AAPL&limit=10` | The newest trades for a symbol, newest first (limit 1–1000) |
+| `GET /bars?symbol=AAPL&start=…&end=…&limit=500` | 1-minute bars with `start <= time < end`, oldest first, paginated |
+| `GET /profile?symbol=AAPL&days=90&slot_minutes=30` | How the symbol typically moves in each time-of-day slot |
+
+- **One connection per request** through a FastAPI dependency (`get_conn`), so tests can
+  swap in a test database. No connection pool: the API is local and single-user.
+- **Database down → 503** (try again later) instead of a generic 500.
+- **Validation:** symbols are 1–10 characters (case-insensitive), limits are capped, and
+  `start`/`end` must include a timezone. Bad input gets a 422 explaining what's wrong.
+  All SQL uses `%s` placeholders, so input can't change a query.
+- **Pagination is keyset, not `OFFSET`:** each `/bars` page returns `next_start`; ask
+  again with `start=next_start` until it's `null`. Every page uses the `(symbol, bucket)`
+  index, so page 100 is as fast as page 1, and new bars can't shift pages.
+- **`/profile`** converts bars to New York time (so 9:30 is the open all year, through
+  daylight saving), keeps regular hours (9:30–16:00), finds each day's open, close and
+  volume per slot, then averages across days. It returns the average return (drift),
+  the average absolute return (how much it moves either way) and the average volume,
+  plus how many days each slot is based on. Slots line up with the 9:30 open.
+- Prices are exact decimals sent as strings; profile statistics are floats.
+
+**Tests:** in-process with FastAPI's `TestClient` against the throwaway TimescaleDB:
+newest-first and limits, symbol filtering, exact JSON, the exclusive `end`, walking every
+page of bars exactly once, profile averages, regular-hours filtering and slot alignment,
+503 when the database is down, and 422s for bad parameters (with no database needed).
+
 ## Known limitations
 
 These are deliberate scope cuts, not oversights:
@@ -106,7 +139,11 @@ These are deliberate scope cuts, not oversights:
 - **Timestamps are stored to the microsecond.** Alpaca sends nanoseconds, but PostgreSQL
   stores microseconds, so the extra digits are dropped when parsing.
 - **Bars lag live trades by 1–2 minutes,** because the refresh policy only stores
-  finished minutes. `/trades/latest` (Milestone 3) covers "right now".
+  finished minutes. `/trades/latest` covers "right now".
+- **Profiles need history.** `/profile` only has the days the ingester was running during
+  market hours, until the backfill (Milestone 4) loads older bars. A few days of data
+  gives noisy averages; each slot reports how many days it's based on.
+- **The API has no authentication or rate limiting.** It's meant to run locally.
 - **Free-tier data only:** IEX trades, not the full consolidated (SIP) feed, and at most
   30 symbols.
 
@@ -123,6 +160,7 @@ make consume TOPIC=trades.raw
 make db                       # create the tables (safe to re-run)
 make bar-writer-once          # write the trades into TimescaleDB, then exit
 make psql                     # then: SELECT * FROM trades;
+make api                      # then open http://localhost:8000/docs
 ```
 
 Redpanda Console: http://localhost:8080
@@ -142,6 +180,7 @@ Redpanda Console: http://localhost:8080
 | `make db` | Apply `sql/schema.sql` to TimescaleDB (safe to re-run) |
 | `make bar-writer` / `make bar-writer-once` | Write `trades.raw` into TimescaleDB, until Ctrl-C / until caught up |
 | `make psql` | Open a SQL shell on TimescaleDB |
+| `make api` | Run the read API on http://localhost:8000 (reloads on code changes) |
 
 ## Repo layout
 
@@ -151,6 +190,7 @@ src/fluidtrade/
   models.py               the Trade model shared by the whole pipeline
   ingest.py               Alpaca (or replay file) → Redpanda
   bar_writer.py           Redpanda → TimescaleDB
+  api.py                  FastAPI read API
 sql/schema.sql            trades hypertable, bars_1m continuous aggregate
 infra/                    docker-compose stack
 tests/                    pytest (integration tests need Docker)
