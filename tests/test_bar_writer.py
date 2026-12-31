@@ -2,6 +2,7 @@
 
 The unit tests check message -> row. The integration tests replay the sample session
 through a throwaway Redpanda into a throwaway TimescaleDB (same images as compose).
+The database fixtures (`database_url`, `conn`) live in conftest.py.
 """
 
 import uuid
@@ -15,7 +16,6 @@ import pytest
 from confluent_kafka import Consumer, Message, Producer
 from pydantic import ValidationError
 from testcontainers.community.kafka import RedpandaContainer
-from testcontainers.community.postgres import PostgresContainer
 
 from conftest import EXPECTED_TRADES
 from fluidtrade.bar_writer import run, to_row, write_batch
@@ -23,8 +23,6 @@ from fluidtrade.ingest import TRADES_TOPIC, replay_messages, to_records
 from fluidtrade.models import TradeMessage
 
 REDPANDA_IMAGE = "docker.redpanda.com/redpandadata/redpanda:v24.2.7"
-TIMESCALE_IMAGE = "timescale/timescaledb:2.17.2-pg16"
-SCHEMA = Path(__file__).parent.parent / "sql" / "schema.sql"
 
 
 # ---------- unit tests (no Docker) ----------
@@ -75,19 +73,6 @@ def bootstrap() -> Iterator[str]:
         yield redpanda.get_bootstrap_server()
 
 
-@pytest.fixture(scope="module")
-def database_url() -> Iterator[str]:
-    with PostgresContainer(TIMESCALE_IMAGE, driver=None) as pg:
-        url = pg.get_connection_url()
-        # Autocommit: TimescaleDB won't create a continuous aggregate inside a
-        # transaction. One statement at a time (schema.sql has no ";" in strings).
-        with psycopg.connect(url, autocommit=True) as conn:
-            for statement in SCHEMA.read_text().split(";"):
-                if statement.strip():
-                    conn.execute(statement)  # type: ignore[call-overload]
-        yield url
-
-
 @pytest.fixture
 def topic(bootstrap: str, sample_session: Path) -> str:
     """A fresh topic holding the replayed sample session, so tests don't share data."""
@@ -99,14 +84,6 @@ def topic(bootstrap: str, sample_session: Path) -> str:
                 producer.produce(name, key=record.key, value=record.value)
     assert producer.flush(15) == 0
     return name
-
-
-@pytest.fixture
-def conn(database_url: str) -> Iterator[psycopg.Connection]:
-    with psycopg.connect(database_url) as conn:
-        conn.execute("TRUNCATE trades")
-        conn.commit()
-        yield conn
 
 
 def new_consumer(bootstrap: str, topic: str, group: str) -> Consumer:

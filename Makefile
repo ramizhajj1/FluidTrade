@@ -8,7 +8,7 @@ STAMP   := $(shell date +%Y%m%d-%H%M%S)
 .DEFAULT_GOAL := help
 .PHONY: help setup up down nuke ps logs topics db psql test test-all lint fmt \
         replay ingest-test ingest-iex record-iex consume \
-        bar-writer bar-writer-once
+        bar-writer bar-writer-once api
 
 help: ## List targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-12s %s\n", $$1, $$2}'
@@ -76,6 +76,9 @@ bar-writer: ## Write trades.raw into TimescaleDB (run `make db` first; Ctrl-C to
 
 bar-writer-once: ## Same, but exit once caught up
 	uv run python -m fluidtrade.bar_writer --until-idle
+
+api: ## Run the read API on http://localhost:8000 (docs at /docs), reloads on code changes
+	uv run uvicorn fluidtrade.api:app --reload
 
 consume: ## Print N messages from TOPIC (e.g. make consume TOPIC=ingest.dlq N=5)
 	$(RPK) topic consume $(TOPIC) --offset start --num $(N)
